@@ -148,5 +148,5 @@ def item_record(row):
         item[key] = fmt(row[column])
     item["price_basis"] = row["fiyat_esasi"]
     item["total_basis"] = row["toplam_esasi"]
-    item["evidence"] = row["kanit"]
+    item["evidence"] = row.get("kanit")  # liste sorgusu kanıtı yüklemez
     return item

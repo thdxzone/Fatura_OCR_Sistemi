@@ -123,7 +123,7 @@ class PgStore:
                 + " where b.durum not in ('deleted', 'duplicate') order by b.created_at desc, b.id"
             )
             rows = cur.fetchall()
-            items = self._items(cur, [row["id"] for row in rows])
+            items = self._items(cur, [row["id"] for row in rows], evidence=False)
         documents = []
         for row in rows:
             document = self._document(row, items.get(row["id"], []), {})
@@ -158,11 +158,13 @@ class PgStore:
         return path
 
     @staticmethod
-    def _items(cur, keys):
+    def _items(cur, keys, evidence=True):
+        """evidence=False: liste/analiz için OCR konum kanıtı (büyük jsonb) çekilmez."""
         if not keys:
             return {}
+        columns = ITEM_COLUMNS if evidence else tuple(c for c in ITEM_COLUMNS if c != "kanit")
         cur.execute(
-            f"select belge_id, {', '.join(ITEM_COLUMNS)} from fatura.kalemler "
+            f"select belge_id, {', '.join(columns)} from fatura.kalemler "
             "where belge_id = any(%s) order by belge_id, sira",
             (list(keys),),
         )

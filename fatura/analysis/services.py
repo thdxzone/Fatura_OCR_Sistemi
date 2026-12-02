@@ -4,6 +4,7 @@ from copy import deepcopy
 from datetime import date
 from decimal import Decimal, localcontext
 import difflib
+from functools import lru_cache
 import hashlib
 import json
 from pathlib import Path
@@ -25,8 +26,19 @@ LEGACY_ALIASES = {
 }
 
 
+@lru_cache(maxsize=65536)
+def _words(text):
+    return " ".join(re.findall(r"[A-Z0-9]+", normalized(text)))
+
+
 def words(text):
-    return " ".join(re.findall(r"[A-Z0-9]+", normalized(text or "")))
+    # Analiz her faturada aynı hizmet/firma adlarını normalize eder; sonuç önbellekten gelir.
+    return _words(text or "")
+
+
+@lru_cache(maxsize=65536)
+def similar(token, institution):
+    return difflib.SequenceMatcher(None, token, institution).ratio() >= 0.85
 
 
 def clean_aliases(values, description=None):
@@ -326,10 +338,7 @@ class Services:
                 (" " + words(r.get("institution")) + " ") in (" " + vendor + " ")
                 or any(
                     token == words(r.get("institution"))
-                    or difflib.SequenceMatcher(
-                        None, token, words(r.get("institution"))
-                    ).ratio()
-                    >= 0.85
+                    or similar(token, words(r.get("institution")))
                     for token in vendor.split()
                 )
             )

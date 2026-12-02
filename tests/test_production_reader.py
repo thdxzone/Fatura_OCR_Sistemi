@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -71,11 +72,43 @@ class ProductionReaderTests(unittest.TestCase):
             stale = source.parent / "paddle-result.json"
             stale.write_text('{"reader":"paddle"}')
             with patch(
-                "fatura.ocr.runtime.model_python", return_value=Path("/unused/python")
-            ), patch(
-                "fatura.ocr.runtime.subprocess.run",
-                side_effect=subprocess.CalledProcessError(1, "worker"),
+                "fatura.ocr.runtime.SERVER.request",
+                side_effect=RuntimeError("OCR süreci beklenmedik biçimde kapandı."),
             ):
-                with self.assertRaises(subprocess.CalledProcessError):
+                with self.assertRaises(RuntimeError):
                     analyze_paddle(source, "application/pdf")
             self.assertFalse(stale.exists())
+
+    def test_ocr_process_is_reused_and_restarted_after_crash(self):
+        """Sahte worker: model bir kez yüklenir; çöken süreç yerine yenisi açılır."""
+        from fatura.ocr import runtime
+
+        with tempfile.TemporaryDirectory() as directory:
+            fake = Path(directory) / "fake_worker.py"
+            fake.write_text(
+                "import json, os, sys\n"
+                "print(json.dumps({'ready': True}), flush=True)\n"
+                "for line in sys.stdin:\n"
+                "    job = json.loads(line)\n"
+                "    if job['mime'] == 'crash': os._exit(3)\n"
+                "    open(job['output'], 'w').write(json.dumps({'reader': 'paddle', 'pid': os.getpid()}))\n"
+                "    print(json.dumps({'id': job['id'], 'ok': True}), flush=True)\n",
+                encoding="utf-8",
+            )
+            source = Path(directory) / "source"
+            source.touch()
+            server = runtime.OcrServer()
+            self.addCleanup(server.close)
+            command = [sys.executable, str(fake)]
+            real_popen = subprocess.Popen
+            with patch.object(runtime, "SERVER", server), patch(
+                "fatura.ocr.runtime.subprocess.Popen",
+                side_effect=lambda args, **kw: real_popen(command, **kw),
+            ), patch("fatura.ocr.runtime.model_python", return_value=Path(sys.executable)):
+                first = analyze_paddle(source, "application/pdf")["pid"]
+                second = analyze_paddle(source, "application/pdf")["pid"]
+                self.assertEqual(first, second)
+                with self.assertRaises(RuntimeError):
+                    analyze_paddle(source, "crash")
+                third = analyze_paddle(source, "application/pdf")["pid"]
+                self.assertNotEqual(first, third)
