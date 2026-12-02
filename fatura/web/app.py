@@ -26,9 +26,13 @@ from fatura.ocr.runtime import analyze_paddle
 from fatura.analysis.services import Services, clean_aliases
 from fatura.extraction.pdf_batch import inspect_pdf, split_pages
 from fatura.paths import DATA_DIR, STATIC_DIR
+from fatura.auth import Auth, AuthError, PgAuthRepo, SqliteAuthRepo
+from fatura.web.accounts import AccountEndpoints
 
 MAX_UPLOAD = 25 * 1024 * 1024
 LOG = logging.getLogger("fatura")
+# Python'un tür tablosunda yok; yazı tipleri doğru türle sunulmalı (nosniff).
+mimetypes.add_type("font/woff2", ".woff2")
 
 
 def normalized_record(payload, original):
@@ -160,7 +164,7 @@ def approval_errors(record):
 
 
 class Application:
-    def __init__(self, data_root, reader="paddle"):
+    def __init__(self, data_root, reader="paddle", require_login=False):
         if reader not in ("paddle", "prototype"):
             raise ValueError("Bilinmeyen okuma motoru.")
         self.reader = reader
@@ -173,6 +177,10 @@ class Application:
         else:
             self.store = Store(data_root)
             self.services = Services(self.store.root)
+        # Kullanıcılar belgelerle aynı veritabanında; yerel masaüstünde giriş isteğe bağlı.
+        pool = getattr(self.store, "pool", None)
+        repo = PgAuthRepo(pool) if pool is not None else SqliteAuthRepo(self.store.root / "auth.sqlite3")
+        self.auth = Auth(repo, require=require_login)
         self.executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="fatura-ocr"
         )
@@ -253,7 +261,12 @@ class Application:
             )
 
 
-class InvoiceEndpoints:
+def invoice_label(doc):
+    """İşlem kaydında görünen kısa ad: fatura numarası, yoksa dosya adı."""
+    return (doc.get("edited") or {}).get("invoice_number") or doc.get("filename")
+
+
+class InvoiceEndpoints(AccountEndpoints):
     """Yerel HTTP ve üretim WSGI katmanlarının paylaştığı fatura işlemleri."""
 
     server_version = "FaturaLocal/1.0"
@@ -265,7 +278,7 @@ class InvoiceEndpoints:
     def log_message(self, fmt, *args):
         LOG.info(fmt, *args)
 
-    def send(self, status, body, mime="application/json; charset=utf-8", extra=None):
+    def send(self, status, body, mime="application/json; charset=utf-8", extra=None, cache="no-store"):
         if isinstance(body, (dict, list)):
             body = json.dumps(body, ensure_ascii=False).encode("utf-8")
         if isinstance(body, str):
@@ -273,7 +286,7 @@ class InvoiceEndpoints:
         self.send_response(status)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "same-origin")
         self.send_header(
@@ -316,7 +329,10 @@ class InvoiceEndpoints:
         if not self.trusted():
             return self.send(403, {"error": "Bu adresten erişime izin verilmiyor."})
         try:
+            self.authorize("GET")
             self.get()
+        except AuthError as exc:
+            self.send(exc.status, {"error": str(exc), "login_required": exc.status == 401})
         except FileNotFoundError as exc:
             self.send(404, {"error": str(exc)})
         except (ValueError, OSError, subprocess.SubprocessError):
@@ -329,6 +345,8 @@ class InvoiceEndpoints:
         parsed = urlparse(self.path)
         path = unquote(parsed.path)
         parts = path.strip("/").split("/")
+        if path.startswith("/api/") and self.account_get(path) is not False:
+            return
         if path == "/api/increase-analysis":
             return self.send(200, self.app.services.analysis(self.app.store.list()))
         if path == "/api/services":
@@ -423,13 +441,18 @@ class InvoiceEndpoints:
         mime = mimetypes.guess_type(file)[0] or "application/octet-stream"
         if mime.startswith("text/") or mime == "application/javascript":
             mime += "; charset=utf-8"
-        return self.send(200, file.read_bytes(), mime)
+        # Yazı tipleri değişmez; diğer dosyalar sürüm adı taşımadığı için önbelleğe alınmaz.
+        cache = "public, max-age=31536000, immutable" if relative.startswith("fonts/") else "no-store"
+        return self.send(200, file.read_bytes(), mime, cache=cache)
 
     def do_POST(self):
         if not self.trusted():
             return self.send(403, {"error": "Bu adresten işlem yapılamaz."})
         try:
+            self.authorize("POST")
             self.post()
+        except AuthError as exc:
+            self.send(exc.status, {"error": str(exc), "login_required": exc.status == 401})
         except DuplicateInvoice as exc:
             self.send(409, {"error": str(exc), "duplicate_of": exc.identifier})
         except FileNotFoundError as exc:
@@ -443,13 +466,20 @@ class InvoiceEndpoints:
     def post(self):
         parsed = urlparse(self.path)
         parts = parsed.path.strip("/").split("/")
+        if self.account_post(parsed.path) is not False:
+            return
         if parsed.path == "/api/services":
-            return self.send(201, self.app.services.create(json.loads(self.body())))
+            row = self.app.services.create(json.loads(self.body()))
+            self.audit("hizmet_ekleme", row.get("description"), {"hizmet_id": row.get("id")})
+            return self.send(201, row)
         if len(parts) == 4 and parts[:2] == ["api", "services"] and parts[3] == "save":
             row = self.app.services.update(unquote(parts[2]), json.loads(self.body()))
+            self.audit("hizmet_guncelleme", row.get("description"), {"hizmet_id": row.get("id")})
             return self.send(200, row)
         if parsed.path == "/api/documents/manual":
-            return self.send(201, self.app.create_manual())
+            doc = self.app.create_manual()
+            self.audit("elle_fatura", None, {"belge_id": doc["id"]})
+            return self.send(201, doc)
         if parsed.path == "/api/uploads/inspect":
             return self.send(200, {"page_count": inspect_pdf(self.body(MAX_UPLOAD))})
         if parsed.path == "/api/uploads":
@@ -471,9 +501,13 @@ class InvoiceEndpoints:
                             "page_count": count,
                         },
                     )
-            return self.send(
-                201, self.app.accept_upload(data, filename, split=mode == "pages")
+            result = self.app.accept_upload(data, filename, split=mode == "pages")
+            self.audit(
+                "fatura_yukleme",
+                filename,
+                {"belge_id": result["id"], "belge_sayisi": len(result.get("documents") or [result])},
             )
+            return self.send(201, result)
         if len(parts) == 4 and parts[:2] == ["api", "documents"]:
             doc = self.document(parts[2])
             if parts[3] == "split":
@@ -485,15 +519,18 @@ class InvoiceEndpoints:
                     doc["filename"],
                     replaced=(doc["id"], int(payload["revision"])),
                 )
+                self.audit("sayfalara_ayirma", doc["filename"], {"belge_id": doc["id"], "belge_sayisi": len(result["documents"])})
                 return self.send(201, result)
             if parts[3] == "delete":
                 payload = json.loads(self.body())
                 self.app.store.delete(doc["id"], int(payload["revision"]))
+                self.audit("fatura_silme", invoice_label(doc), {"belge_id": doc["id"]})
                 return self.send(200, {"deleted": True})
             if parts[3] == "retry":
                 if doc["mime"] == MANUAL:
                     raise ValueError("Elle girilen fatura yeniden okunamaz; alanları düzenleyebilirsiniz.")
                 self.app.store.retry(doc["id"])
+                self.audit("yeniden_okuma", invoice_label(doc), {"belge_id": doc["id"]})
                 self.app.executor.submit(self.app.process, doc["id"])
                 return self.send(202, self.app.store.get(doc["id"]))
             if parts[3] == "save":
@@ -519,6 +556,7 @@ class InvoiceEndpoints:
                     record["needs_review"] = bool(record["issues"])
                 approve = payload.get("approve") is True
                 if approve:
+                    self.require("approve")
                     errors = approval_errors(record)
                     if errors:
                         return self.send(
@@ -542,6 +580,11 @@ class InvoiceEndpoints:
                 )
                 if alias is not None:
                     self.app.services.add_alias(record["service_id"], alias)
+                self.audit(
+                    "fatura_onaylama" if approve else "taslak_kaydetme",
+                    record.get("invoice_number") or doc["filename"],
+                    {"belge_id": doc["id"], "satici": record["seller"].get("name")},
+                )
                 return self.send(200, saved)
         raise FileNotFoundError("İşlem bulunamadı.")
 
@@ -550,8 +593,8 @@ class Handler(InvoiceEndpoints, BaseHTTPRequestHandler):
     """Bilgisayardaki mevcut yerel başlatıcı için HTTP taşıma katmanı."""
 
 
-def create_server(port=8765, data_root=None, reader="paddle"):
-    app = Application(data_root or DATA_DIR, reader=reader)
+def create_server(port=8765, data_root=None, reader="paddle", require_login=False):
+    app = Application(data_root or DATA_DIR, reader=reader, require_login=require_login)
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.application = app
     return server
@@ -568,9 +611,14 @@ if __name__ == "__main__":
         default="paddle",
         help="Varsayılan okuyucu: PaddleOCR",
     )
+    parser.add_argument(
+        "--auth",
+        action="store_true",
+        help="Kullanıcı girişini zorunlu kıl (ilk Admin: python -m fatura.web.users ekle)",
+    )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
-    server = create_server(args.port, args.data_dir, args.reader)
+    server = create_server(args.port, args.data_dir, args.reader, require_login=args.auth)
     print(f"Fatura uygulaması hazır: http://127.0.0.1:{server.server_port}", flush=True)
     if args.open:
         import webbrowser

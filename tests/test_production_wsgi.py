@@ -1,6 +1,5 @@
 """Üretim giriş koruması, kaynak denetimi ve mevcut fatura API'sini birlikte sınar."""
 
-import base64
 import io
 import json
 from pathlib import Path
@@ -24,11 +23,18 @@ class ProductionWSGITests(unittest.TestCase):
             "test-password-is-long-enough",
             Path(directory.name),
         )
-        self.app = Application(directory.name, reader="prototype")
+        self.app = Application(directory.name, reader="prototype", require_login=True)
         self.addCleanup(self.app.executor.shutdown)
         self.wsgi = ProductionApp(self.app, self.settings)
-        encoded = base64.b64encode(b"admin:test-password-is-long-enough").decode()
-        self.auth = "Basic " + encoded
+        self.app.auth.bootstrap(self.settings.username, self.settings.password)
+        login = self.request(
+            "/api/login",
+            "POST",
+            json.dumps({"username": "admin", "password": self.settings.password}).encode(),
+            auth=False,
+        )
+        self.assertEqual(login["status"], 200)
+        self.auth = login["headers"]["Set-Cookie"].split(";")[0]
 
     def request(
         self,
@@ -51,7 +57,7 @@ class ProductionWSGITests(unittest.TestCase):
             **{"wsgi.input": io.BytesIO(body)},
         )
         if auth:
-            environ["HTTP_AUTHORIZATION"] = self.auth
+            environ["HTTP_COOKIE"] = self.auth
         environ.update(
             {
                 "HTTP_" + key.upper().replace("-", "_"): value
@@ -66,6 +72,17 @@ class ProductionWSGITests(unittest.TestCase):
 
         captured["body"] = b"".join(self.wsgi(environ, respond))
         return captured
+
+    def test_large_text_responses_are_gzipped_only_when_accepted(self):
+        import gzip
+
+        plain = self.request("/app.js")
+        packed = self.request("/app.js", Accept_Encoding="gzip, deflate")
+        self.assertNotIn("Content-Encoding", plain["headers"])
+        self.assertEqual(packed["headers"]["Content-Encoding"], "gzip")
+        self.assertEqual(int(packed["headers"]["Content-Length"]), len(packed["body"]))
+        self.assertEqual(gzip.decompress(packed["body"]), plain["body"])
+        self.assertLess(len(packed["body"]), len(plain["body"]))
 
     def test_multiple_invoices_require_a_layout_choice_before_creating_records(self):
         output = io.BytesIO()
@@ -100,23 +117,36 @@ class ProductionWSGITests(unittest.TestCase):
             self.assertEqual(len(self.app.store.list()), 1)
             queue.assert_called_once()
 
-    def test_auth_protects_html_api_and_source(self):
+    def test_auth_protects_api_and_source_but_not_login_page(self):
+        # Giriş ekranı için statik dosyalar açıktır; tüm veri API'si oturum ister.
+        self.assertEqual(self.request("/", auth=False)["status"], 200)
+        self.assertEqual(self.request("/app.js", auth=False)["status"], 200)
         for path in [
-            "/",
-            "/app.js",
             "/api/documents",
             "/api/documents/" + "a" * 32 + "/source",
+            "/api/increase-analysis",
         ]:
             result = self.request(path, auth=False)
             self.assertEqual(result["status"], 401)
-            self.assertIn("WWW-Authenticate", result["headers"])
-            self.assertNotIn(b"FATURA_ADMIN_PASSWORD", result["body"])
-        for value in [
-            "Bearer anything",
-            "Basic ???",
-            "Basic " + base64.b64encode(b"admin:wrong").decode(),
-        ]:
-            self.assertEqual(self.request(Authorization=value)["status"], 401)
+            self.assertTrue(json.loads(result["body"])["login_required"])
+        for cookie in ["fatura_oturum=yanlis", "fatura_oturum=", "baska=1"]:
+            self.assertEqual(self.request("/api/documents", auth=False, Cookie=cookie)["status"], 401)
+        self.assertEqual(self.request("/api/session", auth=False)["status"], 401)
+
+    def test_session_cookie_is_secure_httponly_strict_and_30_days(self):
+        login = self.request(
+            "/api/login",
+            "POST",
+            json.dumps({"username": "admin", "password": self.settings.password}).encode(),
+            auth=False,
+        )
+        cookie = login["headers"]["Set-Cookie"]
+        for part in ("HttpOnly", "SameSite=Strict", "Secure", f"Max-Age={30 * 86400}", "Path=/"):
+            self.assertIn(part, cookie)
+        self.assertNotIn(self.settings.password.encode(), login["body"])
+        logout = self.request("/api/logout", "POST", b"{}", Cookie=cookie.split(";")[0])
+        self.assertIn("Max-Age=0", logout["headers"]["Set-Cookie"])
+        self.assertEqual(self.request("/api/documents", auth=False, Cookie=cookie.split(";")[0])["status"], 401)
 
     def test_health_is_anonymous_and_read_only_for_container(self):
         result = self.request("/health", auth=False, host="127.0.0.1:8765")
@@ -194,6 +224,10 @@ class ProductionWSGITests(unittest.TestCase):
                 Settings(url, "admin", "a" * 32)
         with self.assertRaises(ValueError):
             Settings("https://fatura.example.com", "admin", "short")
+        with self.assertRaises(ValueError):
+            Settings("https://fatura.example.com", "", "a" * 32)
+        # İlk Admin bilgisi olmadan da başlar (kullanıcılar zaten tanımlıysa).
+        Settings("https://fatura.example.com")
         self.assertNotIn(self.settings.password, repr(self.settings))
 
     def test_internal_http_requires_explicit_flag_and_a_private_ip(self):

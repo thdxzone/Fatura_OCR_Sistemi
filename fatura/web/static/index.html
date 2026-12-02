@@ -7,18 +7,24 @@
   <title>Türkiye Hastanesi · Fatura Yönetimi</title>
   <link rel="icon" href="/assets/logo.png">
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/tokens.css">
+  <link rel="stylesheet" href="/components.css">
+  <link rel="stylesheet" href="/pages.css">
+  <script src="/components.js" defer></script>
   <script src="/app.js" defer></script>
+  <script src="/access.js" defer></script>
 </head>
 <body>
   <header class="header">
     <a class="brand" href="#overview" aria-label="Genel bakış"><img src="/assets/logo.png" alt="THDX"><span class="brand-divider"></span><span class="brand-product">Fatura<span>YÖNETİM PLATFORMU</span></span></a>
-    <div class="header-right"><span class="local-badge"><i></i> Yerel çalışma alanı</span><span class="header-line"></span><div class="account"><span class="avatar">Mİ</span><span>Mali İşler<small>Kurumsal çalışma alanı</small></span></div></div>
+    <div class="header-right"><span class="local-badge"><i></i> Yerel çalışma alanı</span><span class="header-line"></span><div class="account"></div></div>
   </header>
   <main id="app" tabindex="-1"><div class="initial-loader">Çalışma alanı hazırlanıyor…</div></main>
-  <nav class="dock" aria-label="Ana gezinme"><span class="dock-indicator" aria-hidden="true"></span>
+  <nav class="navbar" aria-label="Ana gezinme">
     <a href="#overview" data-page="overview"><span data-icon="dashboard"></span><span>Genel Bakış</span></a>
     <a href="#upload" data-page="upload"><span data-icon="scan"></span><span>Fatura Yükle</span></a>
     <a href="#invoices" data-page="invoices"><span data-icon="files"></span><span>Faturalar</span><b id="pending-count" hidden></b></a>
+    <a href="#increase" data-page="increase"><span data-icon="trend"></span><span>Zam Analizi</span></a>
     <a href="#analytics" data-page="analytics"><span data-icon="chart"></span><span>Analizler</span></a>
   </nav>
   <div id="toast" role="status" aria-live="polite"></div>

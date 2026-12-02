@@ -1,11 +1,12 @@
-"""Coolify için kimlik doğrulamalı WSGI uygulaması ve tek süreçli başlatıcı."""
+"""Coolify için WSGI uygulaması ve tek süreçli başlatıcı.
 
-import base64
-import binascii
+Giriş, uygulamanın kendi kullanıcı/oturum sistemiyle yapılır (fatura.auth). Kullanıcı
+tablosu boşsa açılışta FATURA_ADMIN_USER / FATURA_ADMIN_PASSWORD ile ilk Admin oluşturulur.
+"""
+
 from dataclasses import dataclass, field
 from email.message import Message
-import hashlib
-import hmac
+import gzip
 from http import HTTPStatus
 import io
 import ipaddress
@@ -41,8 +42,8 @@ def private_host(host):
 @dataclass(frozen=True)
 class Settings:
     public_url: str
-    username: str
-    password: str = field(repr=False)
+    username: str = ""
+    password: str = field(default="", repr=False)
     data_dir: Path = Path("/data")
     port: int = 8765
     allow_private_http: bool = False
@@ -69,9 +70,12 @@ class Settings:
             raise ValueError(
                 "FATURA_PUBLIC_URL HTTPS olmalı; iç ağ HTTP için özel IP ve FATURA_ALLOW_PRIVATE_HTTP=true gerekli."
             )
-        if not self.username or ":" in self.username or len(self.password) < 16:
+        # İlk Admin bilgileri isteğe bağlıdır; verilirse ikisi birlikte ve güçlü olmalı.
+        if (self.username or self.password) and (
+            not self.username or ":" in self.username or len(self.password) < 16
+        ):
             raise ValueError(
-                "Yönetici adı ve en az 16 karakterli FATURA_ADMIN_PASSWORD gerekli."
+                "İlk Admin için FATURA_ADMIN_USER ve en az 16 karakterli FATURA_ADMIN_PASSWORD gerekli."
             )
         if not 1 <= self.port <= 65535:
             raise ValueError("PORT 1–65535 aralığında olmalı.")
@@ -111,25 +115,6 @@ class Settings:
             return False
         return headers.get("Sec-Fetch-Site") != "cross-site"
 
-    def authenticated(self, header):
-        try:
-            scheme, encoded = (header or "").split(" ", 1)
-            if scheme.lower() != "basic":
-                return False
-            user, password = (
-                base64.b64decode(encoded, validate=True).decode("utf-8").split(":", 1)
-            )
-        except (ValueError, UnicodeError, binascii.Error):
-            return False
-
-        # Sabit uzunluklu özetler karşılaştırılır; parola günlük veya yanıta yazılmaz.
-        def digest(text):
-            return hashlib.sha256(text.encode("utf-8")).digest()
-
-        return hmac.compare_digest(
-            digest(user), digest(self.username)
-        ) & hmac.compare_digest(digest(password), digest(self.password))
-
 
 class WSGIRequest(InvoiceEndpoints):
     """Paylaşılan uçları soket açmadan, Waitress'in WSGI isteğine uyarlar."""
@@ -140,6 +125,8 @@ class WSGIRequest(InvoiceEndpoints):
         )
         self.settings = settings
         self.environ = environ
+        # HTTPS'te oturum çerezi yalnızca şifreli bağlantıyla gönderilir.
+        self.secure_cookies = urlsplit(settings.public_url).scheme == "https"
         self.headers = Message()
         for key, value in environ.items():
             if key.startswith("HTTP_"):
@@ -188,14 +175,6 @@ class ProductionApp:
                 )
             elif path == "/health" and method in ("GET", "HEAD"):
                 request.send(200, {"status": "ok"})
-            elif not self.settings.authenticated(request.headers.get("Authorization")):
-                request.send(
-                    401,
-                    {"error": "Giriş yapmanız gerekiyor."},
-                    extra={
-                        "WWW-Authenticate": 'Basic realm="Fatura Sistemi", charset="UTF-8"'
-                    },
-                )
             elif method in ("GET", "HEAD"):
                 request.do_GET()
             elif method == "POST":
@@ -216,11 +195,37 @@ class ProductionApp:
             request.response_headers.append(
                 ("Strict-Transport-Security", "max-age=31536000")
             )
+        body = compress(request, environ)
         start_response(
             f"{request.status} {HTTPStatus(request.status).phrase}",
             request.response_headers,
         )
-        return [b"" if method == "HEAD" else request.wfile.getvalue()]
+        return [b"" if method == "HEAD" else body]
+
+
+COMPRESSIBLE = ("application/json", "text/", "application/javascript")
+
+
+def compress(request, environ):
+    """Büyük JSON/metin yanıtlarını (ör. 2000+ faturalık liste) gzip ile küçültür."""
+    body = request.wfile.getvalue()
+    headers = dict((k.lower(), v) for k, v in request.response_headers)
+    if (
+        len(body) < 1024
+        or "gzip" not in environ.get("HTTP_ACCEPT_ENCODING", "")
+        or "content-encoding" in headers
+        or not headers.get("content-type", "").startswith(COMPRESSIBLE)
+    ):
+        return body
+    body = gzip.compress(body, compresslevel=5)
+    request.response_headers = [
+        (k, v) for k, v in request.response_headers if k.lower() != "content-length"
+    ] + [
+        ("Content-Length", str(len(body))),
+        ("Content-Encoding", "gzip"),
+        ("Vary", "Accept-Encoding"),
+    ]
+    return body
 
 
 class InstanceLock:
@@ -264,7 +269,9 @@ def main():
             check=True,
             timeout=120,
         )
-        application = Application(settings.data_dir, reader="paddle")
+        application = Application(settings.data_dir, reader="paddle", require_login=True)
+        if settings.username and application.auth.bootstrap(settings.username, settings.password):
+            LOG.info("İlk Admin kullanıcısı oluşturuldu: %s", settings.username)
         server = create_server(
             ProductionApp(application, settings),
             host="0.0.0.0",

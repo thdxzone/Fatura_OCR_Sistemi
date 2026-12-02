@@ -46,15 +46,29 @@ Coolify'de runtime environment olarak tanımlayın. Kullanıcı/parola build de�
 ```text
 FATURA_PUBLIC_URL=http://10.21.41.219:8765
 FATURA_ALLOW_PRIVATE_HTTP=true
-FATURA_ADMIN_USER=yonetici
-FATURA_ADMIN_PASSWORD=<rastgele-en-az-16-karakter>
+FATURA_ADMIN_USER=admin                                   # yalnızca ilk Admin için
+FATURA_ADMIN_PASSWORD=<rastgele-en-az-16-karakter>        # yalnızca ilk Admin için
 FATURA_DATA_DIR=/data
 PORT=8765
 ```
 
 Parolayı örneğin `python3 -c "import secrets; print(secrets.token_urlsafe(32))"` ile üretin ve Coolify'de secret olarak saklayın. Ortam değerlerini kaydettikten sonra redeploy edin. `FATURA_PUBLIC_URL`, kullanıcıların açtığı uygulama adresiyle aynı olmalı; sonuna `/api`, `/#invoices` veya panelin `:8000` portu eklenmez. Varsayılan HTTPS zorunludur. Açıkça FATURA_ALLOW_PRIVATE_HTTP=true seçildiğinde yalnızca RFC1918/loopback/ULA IP veya localhost üzerinde HTTP kabul edilir; genel IP ve internet alan adlarında bu istisna çalışmaz. Bu iç ağ HTTP modunda giriş bilgileri şifrelenmeden taşınır; yalnızca kurum içi erişime açık tutun.
 
-Tarayıcı ilk açılışta kullanıcı adı/parola sorar (HTTP Basic). Aynı koruma PDF'leri, API'yi ve statik arayüzü de kapsar. Bu ilk sürüm tek ortak yönetici hesabı içindir; kullanıcı/rol ve kişi bazında denetim yönetimi sağlamaz. Kullanıcı çıkışı için tarayıcı oturumunu kapatın. Şifre değişiminde Coolify runtime secret'ını değiştirip redeploy edin. Coolify panel giriş bilgileri, fatura uygulamasının giriş bilgileri değildir.
+### Kullanıcı girişi ve Yetki Merkezi
+
+Uygulama kendi giriş ekranını ve kullanıcı tablosunu kullanır (HTTP Basic kaldırıldı). Önce migration çalıştırılmalıdır:
+
+```text
+supabase/migrations/20261202090000_kullanicilar.sql   (geri alma: supabase/rollback/20261202090000_kullanicilar_down.sql)
+```
+
+- **İlk Admin:** Kullanıcı tablosu boşsa uygulama açılışta `FATURA_ADMIN_USER` / `FATURA_ADMIN_PASSWORD` ile bir Admin oluşturur. Sonraki açılışlarda bu değişkenler kullanılmaz; Admin giriş yapıp şifresini değiştirdikten sonra `FATURA_ADMIN_PASSWORD` secret'ı Coolify'den silinebilir. Alternatif: container terminalinde `python -m fatura.web.users ekle <kullanici_adi> --ad "Ad Soyad" --rol admin` (şifre gizli sorulur).
+- **Unutulan Admin şifresi:** `python -m fatura.web.users sifre <kullanici_adi>`.
+- **Roller:** Admin (her şey + kullanıcı yönetimi), Yönetici (tüm işlemler + işlem kayıtları), Onaylayıcı (onay, silme, hizmet düzenleme), Veri girişi (yükleme, elle giriş, taslak), Görüntüleyici (salt okuma). Yetkiler sunucuda her istekte denetlenir.
+- **Oturum:** 30 gün (`FATURA_SESSION_DAYS` ile değiştirilebilir). Çerez HttpOnly ve SameSite=Strict; HTTPS adreste ayrıca Secure. 5 hatalı denemede hesap 15 dakika kilitlenir. Şifre değişimi, şifre sıfırlama ve pasife alma açık oturumları kapatır.
+- **İşlem kaydı:** Giriş/çıkış, hatalı denemeler, yükleme, kaydetme, onay, silme, hizmet ve kullanıcı değişiklikleri `fatura.islem_kayitlari` tablosuna yazılır; Admin ve Yönetici, Yetki Merkezi'nde görür. Kayıtlar backend rolüyle değiştirilemez/silinemez. Şifre ve oturum anahtarı kayda yazılmaz.
+
+Coolify panel giriş bilgileri, fatura uygulamasının giriş bilgileri değildir.
 
 ## 4. Persistent Storage
 
@@ -79,7 +93,7 @@ Port: 8765
 Path: /health
 ```
 
-Yanıt `200 {"status":"ok"}` olmalıdır. Bu tek uç parola istemez ve fatura bilgisi döndürmez. Container içinde curl hazırdır. Yanlış host/port veya sağlıksız container, proxy'de `No available server` hatası oluşturabilir. Diğer yollar yanlış Host/Origin için 403; parola yoksa 401 döndürür. `X-Forwarded-Host` ile alan adı denetimi atlanmaz.
+Yanıt `200 {"status":"ok"}` olmalıdır. Bu tek uç parola istemez ve fatura bilgisi döndürmez. Container içinde curl hazırdır. Yanlış host/port veya sağlıksız container, proxy'de `No available server` hatası oluşturabilir. Diğer yollar yanlış Host/Origin için 403; API oturum yoksa 401 döndürür (giriş ekranı ve statik dosyalar açıktır). `X-Forwarded-Host` ile alan adı denetimi atlanmaz.
 
 ## 6. Deploy sonrası kontrol
 
@@ -90,7 +104,7 @@ Yanıt `200 {"status":"ok"}` olmalıdır. Bu tek uç parola istemez ve fatura bi
 5. Aynı numaralı faturayı yeniden yükleyip ikinci kez eklenmediğini kontrol edin.
 6. Uygulamayı durdurup yeniden deploy edin; mevcut kayıtların korunmasını doğrulayın.
 
-PaddleOCR'ın CPU paketi ve Linux kitaplıkları imajda kurulur. Hedef VM ARM64 olduğundan PaddlePaddle 3.2.2 seçilir; Mac ve Intel/AMD sürümleri 3.2.0 olarak korunur. Üretimde CPU kullanımını sınırlamak için FATURA_OCR_CPU_THREADS=1 kullanılır; model ağırlıkları değişmez. İşlemci/runtime uyumsuzluğu başlangıçtaki OCR kontrolünde yakalanır. Mac sanal ortamı veya MLX gerekmez. Docker, VM'nin kendi mimarisine göre imaj oluşturur. Kaynaklar yetersizse OCR süreci kapanabilir; Coolify container loglarını ve belgenin `/data/files/<id>/paddle-run.log` dosyasını kontrol edin. Başlangıçta kaynak kullanımını gerçek PDF'lerle ölçün.
+PaddleOCR'ın CPU paketi ve Linux kitaplıkları imajda kurulur. Hedef VM ARM64 olduğundan PaddlePaddle 3.2.2 seçilir; Mac ve Intel/AMD sürümleri 3.2.0 olarak korunur. Üretimde CPU kullanımını sınırlamak için FATURA_OCR_CPU_THREADS=1 kullanılır; model ağırlıkları değişmez. İşlemci/runtime uyumsuzluğu başlangıçtaki OCR kontrolünde yakalanır. Mac sanal ortamı veya MLX gerekmez. Docker, VM'nin kendi mimarisine göre imaj oluşturur. OCR süreci model yükleme süresini her belgede tekrarlamamak için açık kalır: `FATURA_OCR_IDLE_SECONDS` (varsayılan 600) saniye iş gelmezse kapanıp belleği bırakır, `0` verilirse her belgeden sonra kapanır; `FATURA_OCR_MAX_JOBS` (varsayılan 200) işten sonra yenilenir. Kaynaklar yetersizse OCR süreci kapanabilir; sonraki belgede yeniden açılır. OCR günlükleri Coolify container loglarındadır. Başlangıçta kaynak kullanımını gerçek PDF'lerle ölçün.
 
 ## 7. Yedekleme ve geri dönüş
 

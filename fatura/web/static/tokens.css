@@ -1,0 +1,204 @@
+/* Tasarım token'ları — yeni arayüzün tek değer kaynağı (Main.dc.html'den alındı).
+   Bileşenler (components.css) renk, yazı, boşluk, köşe, gölge, cam ve hareket
+   değerlerini yalnızca buradan okur. Kontrast oranları beyaz/açık cam zemine göredir. */
+
+/* Yazı tipleri projede barındırılır (OFL lisansı: fonts/*.txt); dış kaynağa istek yok. */
+@font-face {
+  font-family: 'Inter';
+  src: url('/fonts/InterVariable.woff2') format('woff2');
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Plus Jakarta Sans';
+  src: url('/fonts/PlusJakartaSans-Variable.woff2') format('woff2');
+  font-weight: 200 800;
+  font-display: swap;
+}
+
+:root {
+  /* Renk — metin */
+  --c-ink: #0a1a3a; /* başlık, değer — 16:1 */
+  --c-ink-2: #1e2b45; /* kart etiketi — 13:1 */
+  --c-text: #33415c; /* gövde — 9.6:1 */
+  --c-text-2: #3b4a63; /* açıklama — 8.6:1 */
+  --c-text-3: #4a5a78; /* ikincil, küsurat — 6.6:1 */
+  --c-body: #2a3852;
+
+  /* Renk — marka */
+  --c-navy: #13306e;
+  --c-navy-hover: #0f2a5f;
+  --c-navy-mid: #1e4fa0;
+  --c-teal: #0e7490; /* eyebrow, bağlantı hover, odak — 5.4:1 */
+  --c-teal-bright: #14b8a6;
+  --c-mint: #5eead4; /* yalnızca koyu hero zemininde */
+  --c-hero-text: #dce6f7;
+  --c-hero-from: rgba(15, 38, 92, 0.94);
+  --c-hero-to: rgba(26, 66, 140, 0.9);
+
+  /* Renk — yüzey ve çizgi */
+  --c-page: #ecf1f8;
+  --c-surface: #ffffff;
+  --c-surface-solid: rgba(255, 255, 255, 0.94); /* cam desteklenmezse */
+  --c-line: rgba(19, 48, 110, 0.08);
+  --c-line-strong: rgba(19, 48, 110, 0.1);
+  --c-tint: rgba(19, 48, 110, 0.05);
+  --c-tint-2: rgba(19, 48, 110, 0.07);
+  --c-row-hover: rgba(255, 255, 255, 0.7);
+  --c-icon-border: #dce4f0;
+
+  /* Renk — durum çipleri (metin/zemin ≥ 5:1) */
+  --chip-approved-bg: #dcfce7;
+  --chip-approved-fg: #166534;
+  --chip-review-bg: #fef3c7;
+  --chip-review-fg: #92400e;
+  --chip-error-bg: #fee2e2;
+  --chip-error-fg: #b91c1c;
+  --chip-info-bg: #dbeafe;
+  --chip-info-fg: #1d4ed8;
+  --chip-preview-bg: #fff7e6;
+  --chip-preview-fg: #8a4b00;
+  --chip-preview-border: #fde2b3;
+
+  /* Renk — KPI simge kutuları ve noktalar */
+  --kpi-blue-bg: #dbeafe;
+  --kpi-blue-fg: #1d4ed8;
+  --kpi-blue-dot: #2563eb;
+  --kpi-teal-bg: #ccfbf1;
+  --kpi-teal-fg: #0f766e;
+  --kpi-teal-dot: #14b8a6;
+  --kpi-amber-bg: #fef3c7;
+  --kpi-amber-fg: #b45309;
+  --kpi-amber-dot: #f59e0b;
+  --kpi-green-bg: #d1fae5;
+  --kpi-green-fg: #047857;
+  --kpi-green-dot: #10b981;
+
+  /* Grafik serileri */
+  --chart-1: #13306e;
+  --chart-2: #0e7490;
+  --chart-3: #14b8a6;
+  --chart-4: #f59e0b;
+  --chart-track: #e6ecf5;
+  --chart-grid: #e3e9f2;
+  --chart-label: #4a5a78;
+
+  /* Yazı */
+  --font-body: 'Inter', system-ui, sans-serif;
+  --font-display: 'Plus Jakarta Sans', 'Inter', sans-serif;
+  --fs-eyebrow: 12px;
+  --fs-small: 12px;
+  --fs-caption: 13px;
+  --fs-body: 14px;
+  --fs-lead: 15px;
+  --fs-card-title: 17px;
+  --fs-hero: 28px;
+  --fs-page-title: 34px;
+  --fs-kpi: 40px;
+  --fs-kpi-prefix: 28px;
+  --fs-kpi-decimal: 26px;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+  --fw-bold: 700;
+  --fw-heavy: 800;
+  --ls-eyebrow: 0.14em;
+  --ls-th: 0.08em;
+  --ls-display: -0.03em;
+  --ls-num: -0.025em;
+
+  /* Boşluk */
+  --space-1: 4px;
+  --space-2: 6px;
+  --space-3: 8px;
+  --space-4: 12px;
+  --space-5: 16px;
+  --space-6: 20px;
+  --space-7: 24px;
+  --space-8: 28px;
+  --space-9: 32px;
+  --space-10: 40px;
+  --gap-section: 20px;
+  --gap-page: 24px;
+  --pad-card: 28px;
+  --pad-card-sm: 24px;
+  --page-max: 1360px;
+  --control-h: 44px;
+
+  /* Köşe */
+  --r-xs: 6px;
+  --r-sm: 10px;
+  --r-md: 12px;
+  --r-card: 22px;
+  --r-pill: 999px;
+
+  /* Gölge */
+  --shadow-glass:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 1px 2px rgba(10, 26, 58, 0.05),
+    0 16px 40px -18px rgba(19, 48, 110, 0.28);
+  --shadow-hero: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 24px 48px -24px rgba(15, 38, 92, 0.6);
+  --shadow-primary: 0 8px 20px -8px rgba(19, 48, 110, 0.6);
+  --shadow-nav: 0 18px 40px -16px rgba(19, 48, 110, 0.35), 0 1px 2px rgba(10, 26, 58, 0.06);
+
+  /* Cam efekti — yalnızca kartlarda */
+  --glass-bg: rgba(255, 255, 255, 0.64);
+  --glass-border: rgba(255, 255, 255, 0.8);
+  --glass-filter: blur(22px) saturate(170%);
+
+  /* Arka plan */
+  --bg-glow:
+    radial-gradient(640px 420px at 88% 4%, rgba(20, 184, 166, 0.26), transparent 70%),
+    radial-gradient(760px 520px at 2% 40%, rgba(37, 99, 235, 0.18), transparent 70%),
+    radial-gradient(560px 420px at 62% 98%, rgba(14, 116, 144, 0.16), transparent 72%);
+  --bg-grid-stroke: #1e3a8a;
+  --bg-grid-opacity: 0.055;
+  --bg-motif-opacity: 0.16;
+  --bg-motif-fill: #0e7490;
+
+  /* Hareket — genel */
+  --dur-fast: 0.15s;
+  --ease-standard: ease;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Hareket — alt menü damlası (Hareket Tasarımı ekranından) */
+  --drop-dur: 520ms; /* ana damla: hızlı çıkış, yumuşak varış */
+  --drop-ease: cubic-bezier(0.75, 0, 0.2, 1);
+  --tail-dur: 780ms; /* kuyruk geride kalıp köprü oluşturur */
+  --tail-delay: 40ms;
+  --tail-ease: cubic-bezier(0.5, 0, 0.12, 1);
+  --goo-blur: 7; /* SVG gooey: feGaussianBlur stdDeviation */
+  --goo-alpha: 24; /* feColorMatrix alfa çarpanı */
+  --goo-shift: -11; /* feColorMatrix alfa kaydırması */
+  --squash-dur: 620ms; /* scale 1.22×0.84 → 0.93×1.07 → 1 */
+  --squash-stretch-x: 1.22;
+  --squash-stretch-y: 0.84;
+  --squash-settle-x: 0.93;
+  --squash-settle-y: 1.07;
+  --wave-dur: 600ms; /* varışta turkuaz halka + ikon büyümesi */
+  --wave-delay: 400ms;
+  --wave-color: rgba(20, 184, 166, 0.55);
+  --icon-pop: 1.15;
+  --label-color-delay: 300ms; /* yazı damla gelince beyaza döner */
+  --page-dur: 420ms; /* içerik geçiş yönünde kayar */
+  --page-shift: 28px;
+  --tail-size: 40px;
+  --drop-glow: drop-shadow(0 8px 14px rgba(19, 48, 110, 0.35));
+
+  /* Odak */
+  --focus-ring: 2px solid var(--c-teal);
+  --focus-offset: 2px;
+}
+
+/* Hareketi azalt: tüm geçişler anlık. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0s;
+    --drop-dur: 0s;
+    --tail-dur: 0s;
+    --tail-delay: 0s;
+    --squash-dur: 0s;
+    --wave-dur: 0s;
+    --wave-delay: 0s;
+    --label-color-delay: 0s;
+    --page-dur: 0s;
+  }
+}

@@ -15,8 +15,7 @@ const state = {
   saving: false,
   page: 1,
   zoom: 100,
-  list: { query: '', number: '', status: 'all', currency: 'all', from: '', to: '' },
-  invoiceView: 'analysis',
+  list: defaultListState(),
   increaseData: null,
   increaseFilter: { query: '', type: 'all' },
   analyticsCurrency: 'TRY',
@@ -86,6 +85,8 @@ const paths = {
   layers: '<path d="m12 3 10 5-10 5L2 8zm-10 9 10 5 10-5M2 16l10 5 10-5"/>',
   save: '<path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12l4 4v12a2 2 0 0 1-2 2Z"/><path d="M7 3v6h10V3M7 21v-7h10v7"/>',
   pen: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13 7 4 4"/>',
+  filter: '<path d="M3 5h18l-7 8v6l-4-2v-4z"/>',
+  trend: '<path d="m3 17 6-6 4 4 8-8"/><path d="M15 7h6v6"/>',
 };
 // Metin kaçışları, tarih, para ve ortak HTML yardımcıları.
 const icon = (name) =>
@@ -152,6 +153,9 @@ const button = (label, name = 'plus', action = 'new', cls = 'btn-primary') =>
 async function api(url, options = {}) {
   const response = await fetch(url, options);
   const payload = await response.json();
+  // Oturum düştüyse (süre doldu, hesap pasif, şifre değişti) giriş ekranına dönülür.
+  if (response.status === 401 && payload.login_required && !url.startsWith('/api/login') && !url.startsWith('/api/session'))
+    sessionExpired(payload.error);
   if (!response.ok) {
     const error = new Error(payload.error || 'İşlem tamamlanamadı.');
     error.payload = payload;
@@ -233,17 +237,11 @@ async function canLeave() {
 }
 // Alt gezinme çubuğu ve sayfa yönlendirmesi.
 function setDock(page) {
-  const index = ['overview', 'upload', 'invoices', 'analytics'].indexOf(page);
-  $('.dock-indicator').style.transform = `translateX(${Math.max(0, index) * 100}%)`;
-  document.querySelectorAll('.dock a').forEach((a) => {
-    const active = a.dataset.page === page;
-    a.classList.toggle('active', active);
-    if (active) a.setAttribute('aria-current', 'page');
-    else a.removeAttribute('aria-current');
-  });
+  ui.NavBar.setActive(page);
 }
 
 async function navigate() {
+  if (!state.session) return; // giriş ekranı açık
   const route = location.hash.slice(1) || 'overview';
   if (state.route && route !== state.route && !(await canLeave())) {
     history.replaceState(null, '', `#${state.route}`);
@@ -272,14 +270,16 @@ async function navigate() {
         pollDocument(id);
       }
     } else if (route.startsWith('service/')) {
-      setDock('invoices');
+      setDock('increase');
       const service = await api(`/api/services/${encodeURIComponent(route.split('/')[1])}`);
       if (state.route === route) renderServiceAnalysis(service);
     } else {
       setDock(route);
       if (route === 'upload') renderUpload();
-      else if (route === 'invoices') renderInvoices();
+      else if (route === 'invoices') renderInvoiceRecords();
+      else if (route === 'increase') renderIncreaseAnalysis();
       else if (route === 'analytics') renderAnalytics();
+      else if (route === 'access') renderAccess();
       else renderOverview();
     }
     window.scrollTo({ top: 0, behavior: 'instant' });
@@ -389,7 +389,7 @@ function workflow() {
   </div>`;
 }
 
-function invoiceTable(docs, compact = false) {
+function invoiceTable(docs, compact = false, sortable = false) {
   if (!docs.length)
     return empty(
       'Henüz fatura bulunmuyor',
@@ -400,10 +400,12 @@ function invoiceTable(docs, compact = false) {
     <table class="invoice-table">
       <thead>
         <tr>
-          <th>Fatura / Satıcı</th>
-          <th class="hide-mobile">Tarih</th>
-          <th>Tutar</th>
-          <th class="${compact ? 'hide-mobile' : ''}">Durum</th>
+          ${sortable
+            ? headerCell('seller') + headerCell('date', 'hide-mobile') + headerCell('amount') + headerCell('status')
+            : /* HTML */ `<th>Fatura / Satıcı</th>
+                <th class="hide-mobile">Tarih</th>
+                <th>Tutar</th>
+                <th class="${compact ? 'hide-mobile' : ''}">Durum</th>`}
           <th aria-label="İşlem"></th>
         </tr>
       </thead>
@@ -464,11 +466,182 @@ function invoiceTable(docs, compact = false) {
   </div>`;
 }
 
-// Genel bakış ekranı.
+// Genel bakış ekranı (yeni tasarım: tokens.css + components.js + pages.css).
+const countText = (n) => new Intl.NumberFormat('tr-TR').format(Number(n) || 0);
+
+function overviewKpis(s) {
+  return /* HTML */ `<section class="kpi-grid" aria-label="Özet göstergeler">
+    ${ui.KpiCard({
+      label: 'Toplam fatura tutarı',
+      value: money(s.gross, 'TRY'),
+      note: 'Onaylanan faturaların toplamı',
+      icon: icon('wallet'),
+      tone: 'blue',
+      wide: true,
+    })}
+    ${ui.KpiCard({
+      label: 'Onaylanan fatura',
+      value: countText(s.count),
+      note: 'Kayıt altındaki belgeler',
+      icon: icon('files'),
+      tone: 'teal',
+    })}
+    ${ui.KpiCard({
+      label: 'İnceleme bekleyen',
+      value: countText(s.pending),
+      note: 'Kontrolünüzü bekleyen belgeler',
+      icon: icon('clock'),
+      tone: 'amber',
+    })}
+    ${ui.KpiCard({
+      label: 'Toplam KDV',
+      value: money(s.vat, 'TRY'),
+      note: 'Onaylanan KDV tutarı',
+      icon: icon('percent'),
+      tone: 'green',
+      wide: true,
+    })}
+  </section>`;
+}
+
+function recentInvoices(docs) {
+  if (!docs.length)
+    return empty(
+      'Henüz fatura bulunmuyor',
+      'İlk belgenizi yükleyerek faturalarınızı tek bir yerden yönetmeye başlayın.',
+      true,
+    );
+  const rows = docs
+    .map(
+      (d) => /* HTML */ `<tr
+        data-open="${d.id}"
+        tabindex="0"
+        aria-label="${esc(d.seller || d.filename)} faturasını aç"
+      >
+        <td>
+          <div class="vendor">
+            <span class="vendor-badge" aria-hidden="true">${icon('files')}</span>
+            <div class="vendor-text">
+              <strong>${esc(d.seller || d.filename)}</strong>
+              <span>${esc(d.invoice_number || 'Numara bekleniyor')}</span>
+            </div>
+          </div>
+        </td>
+        <td class="nowrap">${shortDate(d.invoice_date)}</td>
+        <td class="num-col amount">
+          ${money(d.totals.gross, d.currency || 'TRY')}${!d.currency && d.totals.gross != null
+            ? '<small> · Birim eksik</small>'
+            : ''}
+        </td>
+        <td>${ui.StatusChip(d.status)}</td>
+      </tr>`,
+    )
+    .join('');
+  return /* HTML */ `<div class="data-table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th scope="col">Fatura / Satıcı</th>
+          <th scope="col">Tarih</th>
+          <th scope="col" class="num-col">Tutar</th>
+          <th scope="col">Durum</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rows}
+      </tbody>
+    </table>
+  </div>`;
+}
+
+function overviewHero() {
+  const fields = ['Satıcı', 'Fatura no', 'Kalemler', 'KDV', 'Genel toplam'];
+  return /* HTML */ `<section class="section-row" aria-label="Fatura işlemleri">
+    <div class="ov-hero">
+      <svg class="ov-hero-grid" aria-hidden="true" focusable="false">
+        <defs>
+          <pattern id="ov-hero-grid" width="28" height="28" patternUnits="userSpaceOnUse">
+            <path d="M28 0H0V28" fill="none" />
+          </pattern>
+        </defs>
+        <rect width="100%" height="100%" fill="url(#ov-hero-grid)" />
+      </svg>
+      <div class="ov-hero-body">
+        <span class="eyebrow">FATURA İŞLEMLERİ</span>
+        <h2>Fatura yükleyin,<br />kontrol edip onaylayın.</h2>
+        <p>PDF faturadaki alanlar otomatik okunur. Onayladığınız kayıtlar analizlere eklenir.</p>
+        <div class="ov-hero-actions">
+          ${button('Fatura yükle', 'upload', 'new', 'btn-light')}
+          <a href="#invoices" class="text-link">Faturaları görüntüle ${icon('arrow')}</a>
+        </div>
+      </div>
+      <svg class="ov-hero-art" viewBox="0 0 210 190" aria-hidden="true" focusable="false">
+        <rect x="44" y="14" width="128" height="160" rx="16" fill="rgba(255,255,255,.1)" stroke="rgba(255,255,255,.35)" />
+        <rect x="64" y="40" width="64" height="6" rx="3" fill="rgba(255,255,255,.55)" />
+        <rect x="64" y="58" width="88" height="5" rx="2.5" fill="rgba(255,255,255,.3)" />
+        <rect x="64" y="72" width="70" height="5" rx="2.5" fill="rgba(255,255,255,.3)" />
+        <path d="M56 92v-8h8M152 84h8v8M160 122v8h-8M64 130h-8v-8" fill="none" stroke="#5EEAD4" stroke-width="2" stroke-linecap="round" />
+        <rect x="66" y="96" width="84" height="6" rx="3" fill="rgba(94,234,212,.55)" />
+        <rect x="66" y="110" width="56" height="6" rx="3" fill="rgba(94,234,212,.35)" />
+        <rect x="40" y="104" width="136" height="2" fill="#5EEAD4" opacity=".8" />
+        <circle cx="166" cy="158" r="18" fill="#14B8A6" />
+        <path d="M158 158l6 6 10-11" fill="none" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+      </svg>
+    </div>
+    ${ui.GlassCard({
+      tag: 'div',
+      padded: false,
+      className: 'ov-info',
+      content: /* HTML */ `<div class="ov-info-head">
+          <span class="ov-info-icon" aria-hidden="true">${icon('scan')}</span>
+          <div class="card-title">
+            <h3>PDF fatura okuma</h3>
+            <span>Satıcı, kalem ve tutar alanları</span>
+          </div>
+        </div>
+        <p>Okunan bilgiler tek formda gösterilir. Eksik veya hatalı alanları düzeltebilirsiniz.</p>
+        <ul class="ov-tags" aria-label="Okunan alanlar">
+          ${fields.map((f) => `<li>${f}</li>`).join('')}
+        </ul>
+        <div class="ov-info-foot">
+          <span>Desteklenen belgeler</span><span class="ov-pdf-tag">PDF</span>
+        </div>`,
+    })}
+  </section>`;
+}
+
+function overviewSteps() {
+  const steps = [
+    ['01', 'Belgeyi yükleyin', 'PDF faturayı ekleyin.', 'upload'],
+    ['02', 'Alanları kontrol edin', 'Okunan bilgileri belgeyle karşılaştırın.', 'scan'],
+    ['03', 'Onaylayın', 'Fatura kayıtlara ve analizlere eklenir.', 'check'],
+  ];
+  return ui.GlassCard({
+    padded: false,
+    className: 'ov-steps',
+    attributes: { 'aria-labelledby': 'ov-steps-title' },
+    content: /* HTML */ `<div class="card-title">
+        <h3 id="ov-steps-title">Fatura işleme adımları</h3>
+        <span>Yükle, kontrol et, onayla</span>
+      </div>
+      <ol>
+        ${steps
+          .map(
+            ([n, title, desc, i]) => /* HTML */ `<li>
+              <span class="step-icon-box" aria-hidden="true">${icon(i)}</span>
+              <div class="step-text"><strong>${title}</strong><span>${desc}</span></div>
+              <span class="step-no" aria-hidden="true">${n}</span>
+            </li>`,
+          )
+          .join('')}
+      </ol>`,
+  });
+}
+
 function renderOverview() {
   const s = stats();
   const recent = state.documents.slice(0, 5);
-  app.innerHTML = /* HTML */ `<div class="page">
+  app.innerHTML = /* HTML */ `<div class="page v2">
     ${heading(
       'MALİ İŞLER',
       'Genel bakış',
@@ -477,67 +650,24 @@ function renderOverview() {
           >${icon('calendar')}${shortDate(new Date().toISOString())}</span
         >${button('Yeni fatura')}`,
     )}
-    <div class="hero">
-      <section class="hero-main">
-        <div class="eyebrow">FATURA İŞLEMLERİ</div>
-        <h2>Fatura yükleyin,<br />kontrol edip onaylayın.</h2>
-        <p>
-          PDF faturadaki alanlar otomatik okunur.<br />Onayladığınız kayıtlar analizlere eklenir.
-        </p>
-        <div class="hero-links">
-          ${button('Fatura yükle', 'plus', 'new')}<a href="#invoices" class="muted-link"
-            >Faturaları görüntüle ${icon('arrow')}</a
-          >
-        </div>
-        <div class="hero-art">${icon('files')}<b>${icon('check')}</b></div>
-      </section>
-      <section class="card quick-card">
-        <div class="quick-top">
-          <span class="soft-icon">${icon('scan')}</span>
-          <div>
-            <h3>PDF fatura okuma</h3>
-            <p>Satıcı, kalem ve tutar alanları</p>
+    ${overviewHero()}
+    ${overviewKpis(s)}
+    <div class="section-row top">
+      ${ui.GlassCard({
+        padded: false,
+        className: 'ov-recent',
+        attributes: { 'aria-labelledby': 'ov-recent-title' },
+        content: /* HTML */ `<div class="ov-recent-head">
+            <div class="card-title">
+              <h3 id="ov-recent-title">Son faturalar</h3>
+              <span>Çalışma alanınıza eklenen son belgeler</span>
+            </div>
+            <a href="#invoices" class="text-link">Tümünü gör ${icon('arrow')}</a>
           </div>
-        </div>
-        <p>
-          Okunan bilgiler tek formda gösterilir.<br />Eksik veya hatalı alanları düzeltebilirsiniz.
-        </p>
-        <div class="quick-bottom">
-          <span>Desteklenen belgeler</span>
-          <div class="mini-tags"><span>PDF</span></div>
-        </div>
-      </section>
+          ${recentInvoices(recent)}`,
+      })}
+      ${overviewSteps()}
     </div>
-    ${statsCards(s)}
-    <div class="dashboard-bottom">
-      <section class="card">
-        <div class="card-head">
-          <div>
-            <h2>Son faturalar</h2>
-            <p>Çalışma alanınıza eklenen son belgeler</p>
-          </div>
-          <a href="#invoices" class="btn btn-text">Tümünü gör ${icon('arrow')}</a>
-        </div>
-        ${invoiceTable(recent, true)}
-        <div class="table-footer">
-          <span>${state.documents.length} belge · ${s.count} onaylı TRY faturası</span
-          ><span>Güncel kayıtlar</span>
-        </div>
-      </section>
-      <section class="card workflow-panel">
-        <div class="card-head">
-          <div>
-            <h2>Fatura işleme adımları</h2>
-            <p>Yükle, kontrol et, onayla</p>
-          </div>
-        </div>
-        ${workflow()}
-        <div class="privacy-note">
-          ${icon('shield')} Belgeler yerel OCR ile okunur, dış servise gönderilmez.
-        </div>
-      </section>
-    </div>
-    ${footer()}
   </div>`;
 }
 // Belge yükleme ekranı ve dosyanın sunucuya aktarılması.
@@ -1297,9 +1427,18 @@ function currencies() {
   return [...new Set(['TRY', ...state.documents.map((d) => d.currency).filter(Boolean)])];
 }
 
-function filteredDocuments() {
+// skip: sütun menüsünde o sütunun kendi filtresi dışarıda bırakılır (Excel gibi).
+function filteredDocuments(skip = null) {
   const f = state.list;
+  const min = f.min === '' ? null : Number(f.min);
+  const max = f.max === '' ? null : Number(f.max);
+  const picks = Object.entries(f.pick).filter(([key, values]) => key !== skip && values && LIST_COLUMNS[key]);
   return state.documents.filter((d) => {
+    if (picks.some(([key, values]) => !values.includes(LIST_COLUMNS[key].value(d)))) return false;
+    if (skip !== 'amount' && (min != null || max != null)) {
+      const amount = amountOf(d);
+      if (amount == null || (min != null && amount < min) || (max != null && amount > max)) return false;
+    }
     const haystack = [d.seller, d.invoice_number, d.filename]
       .filter(Boolean)
       .join(' ')
@@ -1309,16 +1448,16 @@ function filteredDocuments() {
       (!f.number || invoiceNumberKey(d.invoice_number).includes(invoiceNumberKey(f.number))) &&
       (f.status === 'all' ||
         (f.status === 'pending' ? d.status !== 'approved' : d.status === f.status)) &&
-      (f.currency === 'all' || d.currency === f.currency) &&
       (!f.from || d.invoice_date >= f.from) &&
       (!f.to || (d.invoice_date && d.invoice_date <= f.to))
     );
   });
 }
 
+// Silme / filtre sıfırlama sonrası bulunulan liste sayfası yeniden çizilir.
 function renderInvoices() {
-  if (state.invoiceView === 'records') renderInvoiceRecords();
-  else renderIncreaseAnalysis();
+  if (state.route === 'increase') renderIncreaseAnalysis();
+  else renderInvoiceRecords();
 }
 
 // Excel başlangıç verileri ve açıklamadan eşleştirilen yeni faturalar birlikte gösterilir.
@@ -1328,12 +1467,12 @@ async function renderIncreaseAnalysis() {
     try {
       state.increaseData = await api('/api/increase-analysis');
     } catch (error) {
-      if (state.route === 'invoices' && state.invoiceView === 'analysis')
+      if (state.route === 'increase')
         app.innerHTML = `<div class="inline-error">${esc(error.message)}<button class="btn btn-light" data-action="reload">Yeniden dene</button></div>`;
       return;
     }
   }
-  if (state.route !== 'invoices' || state.invoiceView !== 'analysis') return;
+  if (state.route !== 'increase') return;
   const data = state.increaseData;
   const types = [
     ...new Set([
@@ -1344,7 +1483,7 @@ async function renderIncreaseAnalysis() {
   app.innerHTML = /* HTML */ `<div class="page">
     ${heading(
       'HİZMET BEDELLERİ',
-      'Faturalar',
+      'Zam analizi',
       'Yıllara göre hizmet bedelleri ve zam oranları.',
       button('Yüklenen faturalar', 'files', 'view-records', 'btn-light') + button('Yeni fatura'),
     )}
@@ -1515,8 +1654,7 @@ function renderInvoiceRecords() {
       'YÜKLENEN BELGELER',
       'Faturalar',
       'Yüklenen belgeler, inceleme durumları ve onaylanan kayıtlar.',
-      button('Zam analizine dön', 'chart', 'view-analysis', 'btn-light') +
-        button('Yeni fatura'),
+      button('Zam analizi', 'trend', 'view-analysis', 'btn-light') + button('Yeni fatura'),
     )}
     <div class="list-stats">
       <span><strong>${state.documents.length}</strong> toplam belge</span
@@ -1562,12 +1700,7 @@ function renderInvoiceRecords() {
             )
             .join('')}
         </div>
-        <select class="filter-select" id="filter-currency" aria-label="Para birimi filtresi">
-          <option value="all">Tüm para birimleri</option>
-          ${currencies()
-            .map((c) => /* HTML */ `<option${f.currency === c ? ' selected' : ''}>${c}</option>`)
-            .join('')}</select
-        ><input
+        <input
           class="date-input"
           id="filter-from"
           type="date"
@@ -1584,6 +1717,7 @@ function renderInvoiceRecords() {
           Filtreleri temizle
         </button>
       </div>
+      <div id="list-chips"></div>
       <div id="invoice-results"></div>
       <div class="table-footer">
         <span>Kayıtları açmak için bir faturaya tıklayın.</span>
@@ -1601,12 +1735,45 @@ function renderInvoiceRecords() {
   updateInvoiceResults();
 }
 
+const LIST_PAGE_SIZE = 15;
+
+// Uzun listede yalnızca görünen sayfa çizilir; filtre değişince ilk sayfaya dönülür.
+function invoicePager(page, pages, total, start) {
+  if (pages <= 1) return '';
+  const go = (value, label, disabled, current = false) =>
+    `<button class="btn btn-light pager-button${current ? ' active' : ''}" data-action="list-page" data-value="${value}" ${disabled ? 'disabled' : ''}${current ? ' aria-current="page"' : ''}>${label}</button>`;
+  const numbers = [...new Set([1, page - 1, page, page + 1, pages])]
+    .filter((n) => n >= 1 && n <= pages)
+    .sort((a, b) => a - b);
+  const parts = [];
+  numbers.forEach((n, i) => {
+    if (i && n - numbers[i - 1] > 1) parts.push('<span class="pager-gap">…</span>');
+    parts.push(go(n, n, false, n === page));
+  });
+  return /* HTML */ `<nav class="pager" aria-label="Fatura listesi sayfaları">
+    <span class="pager-info">${start + 1}–${Math.min(start + LIST_PAGE_SIZE, total)} / ${total}</span>
+    <div class="pager-buttons">
+      ${go(page - 1, '‹ Önceki', page === 1)}${parts.join('')}${go(page + 1, 'Sonraki ›', page === pages)}
+    </div>
+  </nav>`;
+}
+
 function updateInvoiceResults() {
   if (!$('#invoice-results')) return;
-  const docs = filteredDocuments();
+  const docs = sortDocuments(filteredDocuments());
+  const signature = JSON.stringify(state.list);
+  if ($('#list-chips')) $('#list-chips').innerHTML = listChips();
+  if (signature !== state.listSignature) {
+    state.listSignature = signature;
+    state.listPage = 1;
+  }
+  const pages = Math.max(1, Math.ceil(docs.length / LIST_PAGE_SIZE));
+  state.listPage = Math.min(Math.max(1, state.listPage || 1), pages);
+  const start = (state.listPage - 1) * LIST_PAGE_SIZE;
   $('#invoice-results').innerHTML = docs.length
-    ? invoiceTable(docs)
-    : empty(
+    ? invoiceTable(docs.slice(start, start + LIST_PAGE_SIZE), false, true) +
+      invoicePager(state.listPage, pages, docs.length, start)
+    : (state.documents.length ? invoiceHeaderOnly() : '') + empty(
         state.documents.length ? 'Eşleşen fatura bulunamadı' : 'Henüz fatura bulunmuyor',
         state.documents.length
           ? 'Arama metnini veya filtrelerinizi değiştirebilirsiniz.'
@@ -1615,6 +1782,303 @@ function updateInvoiceResults() {
       );
   $('#result-count').textContent = `${docs.length} sonuç`;
 }
+// Excel benzeri sütun menüsü: sıralama, değer listesiyle filtre, tutar aralığı.
+const monthLabel = (key) =>
+  key
+    ? new Intl.DateTimeFormat('tr-TR', { month: 'long', year: 'numeric' }).format(
+        new Date(`${key}-15T12:00:00`),
+      )
+    : '';
+const amountOf = (d) => (d.totals?.gross == null || d.totals.gross === '' ? null : Number(d.totals.gross));
+
+const LIST_COLUMNS = {
+  seller: {
+    label: 'Fatura / Satıcı',
+    title: 'Satıcı',
+    sorts: ['A → Z', 'Z → A'],
+    value: (d) => d.seller || '(Satıcı yok)',
+    compare: (a, b) => (a.seller || '').localeCompare(b.seller || '', 'tr'),
+    blank: (d) => !d.seller,
+  },
+  date: {
+    label: 'Tarih',
+    title: 'Fatura tarihi',
+    sorts: ['Eskiden yeniye', 'Yeniden eskiye'],
+    value: (d) => d.invoice_date?.slice(0, 7) || '',
+    display: (v) => (v ? monthLabel(v) : '(Tarih yok)'),
+    compare: (a, b) => (a.invoice_date || '').localeCompare(b.invoice_date || ''),
+    blank: (d) => !d.invoice_date,
+    order: (a, b) => b.localeCompare(a),
+  },
+  amount: {
+    label: 'Tutar',
+    title: 'Tutar',
+    sorts: ['Küçükten büyüğe', 'Büyükten küçüğe'],
+    value: (d) => d.currency || '(Birim yok)',
+    compare: (a, b) => amountOf(a) - amountOf(b),
+    blank: (d) => amountOf(d) == null,
+    range: true,
+  },
+  status: {
+    label: 'Durum',
+    title: 'Durum',
+    sorts: ['A → Z', 'Z → A'],
+    value: (d) => statusText(d.status),
+    compare: (a, b) => statusText(a.status).localeCompare(statusText(b.status), 'tr'),
+    blank: () => false,
+  },
+};
+
+function defaultListState() {
+  return {
+  query: '',
+  number: '',
+  status: 'all',
+  from: '',
+  to: '',
+  sort: null, // { key, dir: 'asc' | 'desc' }
+  pick: {}, // sütun → seçili değerler; yoksa filtre yok
+  min: '',
+  max: '',
+  };
+}
+
+function sortDocuments(docs) {
+  const s = state.list.sort;
+  const column = s && LIST_COLUMNS[s.key];
+  if (!column) return docs;
+  const sign = s.dir === 'desc' ? -1 : 1;
+  // Boş değerler yöne bakılmaksızın sonda kalır (Excel gibi).
+  return [...docs].sort((a, b) => {
+    const blankA = column.blank(a), blankB = column.blank(b);
+    if (blankA || blankB) return blankA - blankB;
+    return sign * column.compare(a, b);
+  });
+}
+
+function headerCell(key, className = '') {
+  const column = LIST_COLUMNS[key];
+  const s = state.list.sort;
+  const dir = s?.key === key ? s.dir : null;
+  const filtered = Boolean(state.list.pick[key]) || (key === 'amount' && (state.list.min !== '' || state.list.max !== ''));
+  return /* HTML */ `<th
+    class="${className}"
+    aria-sort="${dir === 'asc' ? 'ascending' : dir === 'desc' ? 'descending' : 'none'}"
+  >
+    <div class="th-tools">
+      <button type="button" class="th-sort${dir ? ' sorted' : ''}" data-action="col-sort" data-col="${key}"
+        title="${esc(column.title)} sütununa göre sırala">
+        ${column.label}<span class="sort-ind" aria-hidden="true">${dir === 'asc' ? '▲' : dir === 'desc' ? '▼' : '↕'}</span>
+      </button>
+      <button type="button" class="th-filter${filtered ? ' active' : ''}" data-action="col-filter" data-col="${key}"
+        aria-haspopup="dialog" aria-expanded="false"
+        aria-label="${esc(column.title)} sütununu filtrele ve sırala${filtered ? ' (filtre etkin)' : ''}">
+        ${icon('filter')}
+      </button>
+    </div>
+  </th>`;
+}
+
+// Etkin sıralama ve filtreler; her biri tek tıkla kaldırılabilir.
+function listChips() {
+  const chips = [];
+  const s = state.list.sort;
+  if (s && LIST_COLUMNS[s.key]) {
+    const column = LIST_COLUMNS[s.key];
+    chips.push([
+      'sort',
+      `Sıralama: ${column.title} · ${column.sorts[s.dir === 'desc' ? 1 : 0]}`,
+    ]);
+  }
+  Object.entries(state.list.pick).forEach(([key, values]) => {
+    const column = LIST_COLUMNS[key];
+    if (!column || !values) return;
+    const shown = values.slice(0, 2).map((v) => (column.display ? column.display(v) : v));
+    const rest = values.length > 2 ? ` +${values.length - 2}` : '';
+    chips.push([key, `${column.title}: ${shown.join(', ')}${rest}`]);
+  });
+  if (state.list.min !== '' || state.list.max !== '')
+    chips.push([
+      'range',
+      `Tutar: ${state.list.min !== '' ? `≥ ${state.list.min}` : ''}${state.list.min !== '' && state.list.max !== '' ? ' · ' : ''}${state.list.max !== '' ? `≤ ${state.list.max}` : ''}`,
+    ]);
+  if (!chips.length) return '';
+  return /* HTML */ `<div class="list-chips" aria-label="Etkin sıralama ve filtreler">
+    ${chips
+      .map(
+        ([key, text]) => /* HTML */ `<span class="list-chip"
+          >${esc(text)}<button type="button" data-action="chip-clear" data-col="${key}"
+            aria-label="${esc(text)} kaldır">×</button></span
+        >`,
+      )
+      .join('')}
+  </div>`;
+}
+
+function closeColumnMenu(focusTrigger = false) {
+  const menu = $('#col-menu');
+  if (!menu) return;
+  const key = menu.dataset.col;
+  menu.remove();
+  const trigger = $(`.th-filter[data-col="${key}"]`);
+  trigger?.setAttribute('aria-expanded', 'false');
+  if (focusTrigger) trigger?.focus();
+}
+
+function openColumnMenu(trigger) {
+  const key = trigger.dataset.col;
+  const already = $('#col-menu')?.dataset.col === key;
+  closeColumnMenu();
+  if (already) return;
+  const column = LIST_COLUMNS[key];
+  // Değer listesi, bu sütunun kendi filtresi hariç diğer filtrelerden geçen kayıtlardan çıkar.
+  const counts = new Map();
+  filteredDocuments(key).forEach((d) => {
+    const v = column.value(d);
+    counts.set(v, (counts.get(v) || 0) + 1);
+  });
+  const picked = state.list.pick[key];
+  (picked || []).forEach((v) => counts.has(v) || counts.set(v, 0));
+  const values = [...counts.keys()].sort(column.order || ((a, b) => a.localeCompare(b, 'tr')));
+  const s = state.list.sort;
+  const menu = document.createElement('div');
+  menu.id = 'col-menu';
+  menu.className = 'col-menu';
+  menu.dataset.col = key;
+  menu.setAttribute('role', 'dialog');
+  menu.setAttribute('aria-label', `${column.title} sütunu: sıralama ve filtre`);
+  menu.innerHTML = /* HTML */ `<div class="col-menu-sorts" role="group" aria-label="Sıralama">
+      ${column.sorts
+        .map(
+          (label, i) => /* HTML */ `<button type="button" class="col-menu-sort${s?.key === key && s.dir === (i ? 'desc' : 'asc') ? ' active' : ''}"
+            data-dir="${i ? 'desc' : 'asc'}">${i ? '▼' : '▲'} ${esc(label)}</button>`,
+        )
+        .join('')}
+    </div>
+    ${column.range
+      ? /* HTML */ `<div class="col-menu-range">
+          <label>En az<input type="number" step="0.01" inputmode="decimal" id="col-min" value="${esc(state.list.min)}" /></label>
+          <label>En çok<input type="number" step="0.01" inputmode="decimal" id="col-max" value="${esc(state.list.max)}" /></label>
+        </div>
+        <span class="col-menu-caption">Para birimi</span>`
+      : ''}
+    <input type="search" class="col-menu-search" id="col-search" placeholder="Değerlerde ara…" aria-label="Değerlerde ara" />
+    <div class="col-menu-list" role="group" aria-label="Gösterilecek değerler">
+      <label class="col-menu-all"><input type="checkbox" id="col-all" ${!picked ? 'checked' : ''} /> (Tümünü seç)</label>
+      ${values
+        .map(
+          (v) => /* HTML */ `<label><input type="checkbox" value="${esc(v)}" ${!picked || picked.includes(v) ? 'checked' : ''} />
+            <span>${esc(column.display ? column.display(v) : v)}</span><small>${counts.get(v)}</small></label>`,
+        )
+        .join('')}
+    </div>
+    <div class="col-menu-foot">
+      <button type="button" class="btn btn-text" data-menu="clear">Filtreyi temizle</button>
+      <span>
+        <button type="button" class="btn btn-light" data-menu="cancel">İptal</button>
+        <button type="button" class="btn btn-primary" data-menu="ok">Tamam</button>
+      </span>
+    </div>`;
+  document.body.append(menu);
+  const rect = trigger.getBoundingClientRect();
+  const width = menu.offsetWidth;
+  menu.style.top = `${rect.bottom + window.scrollY + 6}px`;
+  // Excel gibi sütunun sol kenarından açılır; ekrana sığmazsa sola kaydırılır.
+  menu.style.left = `${Math.max(12, Math.min((trigger.closest('th') || trigger).getBoundingClientRect().left + 8, window.innerWidth - width - 12)) + window.scrollX}px`;
+  trigger.setAttribute('aria-expanded', 'true');
+
+  const boxes = () => [...menu.querySelectorAll('.col-menu-list label:not(.col-menu-all) input')];
+  const syncAll = () => {
+    const visible = boxes().filter((b) => !b.closest('label').hidden);
+    const all = $('#col-all', menu);
+    all.checked = visible.every((b) => b.checked);
+    all.indeterminate = !all.checked && visible.some((b) => b.checked);
+  };
+  menu.addEventListener('input', (e) => {
+    if (e.target.id === 'col-search') {
+      const q = e.target.value.toLocaleLowerCase('tr');
+      boxes().forEach((b) => {
+        const label = b.closest('label');
+        label.hidden = q && !label.textContent.toLocaleLowerCase('tr').includes(q);
+      });
+      syncAll();
+    }
+  });
+  menu.addEventListener('change', (e) => {
+    if (e.target.id === 'col-all')
+      boxes()
+        .filter((b) => !b.closest('label').hidden)
+        .forEach((b) => (b.checked = e.target.checked));
+    else if (e.target.type === 'checkbox') syncAll();
+  });
+  menu.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeColumnMenu(true);
+    }
+    if (e.key === 'Enter' && e.target.matches('input[type="number"], #col-search')) {
+      e.preventDefault();
+      menu.querySelector('[data-menu="ok"]').click();
+    }
+  });
+  menu.addEventListener('click', (e) => {
+    const sortButton = e.target.closest('.col-menu-sort');
+    if (sortButton) {
+      const dir = sortButton.dataset.dir;
+      state.list.sort = s?.key === key && s.dir === dir ? null : { key, dir };
+      closeColumnMenu();
+      updateInvoiceResults();
+      $(`.th-filter[data-col="${key}"]`)?.focus();
+      return;
+    }
+    const act = e.target.closest('[data-menu]')?.dataset.menu;
+    if (!act) return;
+    if (act === 'cancel') return closeColumnMenu(true);
+    if (act === 'clear') {
+      delete state.list.pick[key];
+      if (column.range) state.list.min = state.list.max = '';
+    }
+    if (act === 'ok') {
+      // Arama açıkken Excel gibi yalnızca görünen ve işaretli değerler kalır.
+      const searching = $('#col-search', menu).value.trim() !== '';
+      const chosen = boxes()
+        .filter((b) => b.checked && !(searching && b.closest('label').hidden))
+        .map((b) => b.value);
+      if (chosen.length === values.length) delete state.list.pick[key];
+      else state.list.pick = { ...state.list.pick, [key]: chosen };
+      if (column.range) {
+        state.list.min = $('#col-min', menu).value;
+        state.list.max = $('#col-max', menu).value;
+      }
+    }
+    state.list = { ...state.list };
+    closeColumnMenu();
+    updateInvoiceResults();
+    $(`.th-filter[data-col="${key}"]`)?.focus();
+  });
+  $('#col-search', menu).focus();
+}
+
+// Menü dışına tıklanınca veya pencere boyutu değişince kapanır.
+document.addEventListener('mousedown', (e) => {
+  const menu = $('#col-menu');
+  if (menu && !menu.contains(e.target) && !e.target.closest('.th-filter')) closeColumnMenu();
+});
+// Yalnızca genişlik değişince kapanır; mobil klavye açılınca (yükseklik) menü kalır.
+let menuWidth = window.innerWidth;
+window.addEventListener('resize', () => {
+  if (window.innerWidth !== menuWidth) closeColumnMenu();
+  menuWidth = window.innerWidth;
+});
+window.addEventListener('hashchange', () => closeColumnMenu());
+
+// Sonuç boşken de sütun başlıkları görünür; filtre menüsü buradan geri açılabilir.
+function invoiceHeaderOnly() {
+  return /* HTML */ `<div class="table-wrap"><table class="invoice-table"><thead><tr>
+    ${headerCell('seller') + headerCell('date', 'hide-mobile') + headerCell('amount') + headerCell('status')}
+    <th aria-label="İşlem"></th></tr></thead></table></div>`;
+}
+
 // Dönemsel analizler ve grafiklerin çizilmesi.
 function periodDocuments() {
   const today = new Date(),
@@ -2013,10 +2477,6 @@ app.addEventListener('change', (e) => {
     state.serviceAlias.enabled = e.target.checked;
     $('#service-alias-text').disabled = !e.target.checked;
   }
-  if (e.target.id === 'filter-currency') {
-    state.list.currency = e.target.value;
-    updateInvoiceResults();
-  }
   if (e.target.id === 'filter-from') {
     state.list.from = e.target.value;
     updateInvoiceResults();
@@ -2087,8 +2547,7 @@ document.addEventListener('click', async (e) => {
   }
   if (action === 'new-service') showNewService();
   if (action === 'view-records' || action === 'view-analysis') {
-    state.invoiceView = action === 'view-records' ? 'records' : 'analysis';
-    renderInvoices();
+    location.hash = action === 'view-records' ? 'invoices' : 'increase';
     return;
   }
   if (action === 'reset-increase') {
@@ -2214,6 +2673,39 @@ document.addEventListener('click', async (e) => {
       toast(err.message);
     }
   }
+  if (action === 'col-filter') {
+    openColumnMenu(target);
+    return;
+  }
+  if (action === 'col-sort') {
+    // Başlığa tıklama: artan → azalan → sıralama yok.
+    const key = target.dataset.col;
+    const s = state.list.sort;
+    state.list = {
+      ...state.list,
+      sort: s?.key !== key ? { key, dir: 'asc' } : s.dir === 'asc' ? { key, dir: 'desc' } : null,
+    };
+    updateInvoiceResults();
+    $(`.th-sort[data-col="${key}"]`)?.focus();
+    return;
+  }
+  if (action === 'chip-clear') {
+    const key = target.dataset.col;
+    const pick = { ...state.list.pick };
+    if (key === 'sort') state.list = { ...state.list, sort: null };
+    else if (key === 'range') state.list = { ...state.list, min: '', max: '' };
+    else {
+      delete pick[key];
+      state.list = { ...state.list, pick };
+    }
+    updateInvoiceResults();
+    return;
+  }
+  if (action === 'list-page') {
+    state.listPage = Number(target.dataset.value);
+    updateInvoiceResults();
+    $('#invoice-results')?.scrollIntoView({ block: 'start', behavior: 'instant' });
+  }
   if (action === 'filter-status') {
     state.list.status = target.dataset.value;
     document
@@ -2222,14 +2714,7 @@ document.addEventListener('click', async (e) => {
     updateInvoiceResults();
   }
   if (action === 'reset-filters') {
-    state.list = {
-      query: '',
-      number: '',
-      status: 'all',
-      currency: 'all',
-      from: '',
-      to: '',
-    };
+    state.list = defaultListState();
     renderInvoices();
   }
 });
@@ -2245,24 +2730,25 @@ window.addEventListener('beforeunload', (e) => {
   }
 });
 document.querySelectorAll('[data-icon]').forEach((el) => (el.innerHTML = icon(el.dataset.icon)));
-navigate();
+// Başlatma access.js'tedir: önce oturum denetlenir, sonra sayfa açılır (boot).
 
 // Başka sayfadayken tamamlanan okumalar listede de güncellenir; forma müdahale edilmez.
 setInterval(async () => {
   if (
+    !state.session ||
     !state.documents.some((d) => d.status === 'processing') ||
     state.route.startsWith('document/')
   )
     return;
   try {
     await loadDocuments();
-    if (state.route === 'invoices' && state.invoiceView === 'analysis') {
+    if (state.route === 'increase') {
       state.increaseData = await api('/api/increase-analysis');
       updateIncreaseResults();
       updateInvoiceNumberResults();
     }
     if (state.route === 'overview') renderOverview();
-    else if (state.route === 'invoices' && state.invoiceView === 'records') {
+    else if (state.route === 'invoices') {
       updateInvoiceResults();
       const stats = $('.list-stats');
       if (stats)
@@ -2592,7 +3078,7 @@ function renderServiceAnalysis(service) {
       esc(service.institution),
       esc(service.description),
       'Hizmetin ödeme sayısı, dönem bilgileri ve fiyat geçmişi.',
-      `<div class="approval-actions"><button type="button" class="btn btn-primary" id="edit-service">${icon('save')} Hizmeti düzenle</button><a href="#invoices" class="btn btn-light">${icon('left')} Hizmetlere dön</a></div>`,
+      `<div class="approval-actions"><button type="button" class="btn btn-primary" id="edit-service">${icon('save')} Hizmeti düzenle</button><a href="#increase" class="btn btn-light">${icon('left')} Hizmetlere dön</a></div>`,
     )}
     <div class="service-metrics">
       <section class="card">

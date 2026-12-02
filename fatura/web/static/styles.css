@@ -940,85 +940,7 @@ button {
   height: 11px;
 }
 
-/* Cam yüzeyli alt gezinme; aktif gösterge sayfalar arasında kayar. */
-.dock {
-  position: fixed;
-  z-index: 30;
-  bottom: max(22px, env(safe-area-inset-bottom));
-  left: 50%;
-  transform: translateX(-50%);
-  width: 490px;
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  padding: 7px;
-  border-radius: 22px;
-  border: 1px solid #fff;
-  background: #fffffff0;
-  box-shadow:
-    0 10px 45px #263f6b21,
-    0 1px 6px #263f6b0a;
-  backdrop-filter: blur(24px);
-}
-
-.dock a {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  padding: 10px 3px;
-  border-radius: 16px;
-  color: #8b99af;
-  font-size: 10px;
-  font-weight: 550;
-  transition: color 0.3s;
-  min-height: 58px;
-}
-
-.dock a > span[data-icon] svg {
-  width: 20px;
-  height: 20px;
-}
-
-.dock a:hover {
-  color: var(--navy);
-}
-
-.dock a.active {
-  color: white;
-}
-
-.dock-indicator {
-  position: absolute;
-  top: 7px;
-  bottom: 7px;
-  left: 7px;
-  width: calc((100% - 14px) / 4);
-  border-radius: 16px;
-  background: linear-gradient(135deg, #214589, #2e579c);
-  box-shadow: 0 4px 10px #1d428a26;
-  transition: transform 0.38s cubic-bezier(0.22, 1, 0.36, 1);
-  pointer-events: none;
-}
-
-.dock b {
-  position: absolute;
-  right: 25px;
-  top: 8px;
-  background: #08a4bb;
-  border: 2px solid white;
-  border-radius: 8px;
-  color: #fff;
-  font-size: 8px;
-  padding: 1px 4px;
-  line-height: 10px;
-}
-
-.dock b[hidden] {
-  display: none;
-}
+/* Alt gezinme: components.css → NavBar. */
 
 /* Yükleme ve inceleme ekranı. */
 .stepper {
@@ -1297,10 +1219,9 @@ button {
   align-items: start;
 }
 
-/* Elle girilen faturada önizleme yok; form tek sütunda, okunur genişlikte. */
+/* Elle girilen faturada önizleme yok; form başlıkla aynı hizada tam genişlikte. */
 .review-grid.no-preview {
   grid-template-columns: minmax(0, 1fr);
-  max-width: 1040px;
 }
 
 .preview-panel {
@@ -2637,35 +2558,6 @@ button {
   .footer-note > span:last-child {
     display: none;
   }
-  .dock {
-    width: calc(100% - 32px);
-    max-width: 440px;
-    bottom: max(14px, env(safe-area-inset-bottom));
-    border-radius: 21px;
-    padding: 6px;
-  }
-  .dock-indicator {
-    left: 6px;
-    top: 6px;
-    bottom: 6px;
-    width: calc((100% - 12px) / 4);
-    border-radius: 15px;
-  }
-  .dock a {
-    min-height: 55px;
-    font-size: 9px;
-    gap: 5px;
-    padding: 8px 2px;
-  }
-  .dock a > span[data-icon] svg {
-    height: 19px;
-    width: 19px;
-  }
-  .dock b {
-    right: 17px;
-    top: 5px;
-    font-size: 7px;
-  }
   .stepper {
     gap: 7px;
     font-size: 9px;
@@ -3703,4 +3595,48 @@ button {
 
 .service-history {
   min-width: 720px;
+}
+
+/* Fatura listesi sayfalama */
+.pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 18px;
+  border-top: 1px solid var(--line);
+}
+
+.pager-info {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.pager-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.pager-button {
+  min-width: 36px;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.pager-button.active {
+  background: var(--navy);
+  color: var(--white);
+}
+
+.pager-button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.pager-gap {
+  color: var(--muted);
+  padding: 0 2px;
 }
