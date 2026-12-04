@@ -184,17 +184,16 @@ function toast(message) {
   toastTimer = setTimeout(() => el.classList.remove('visible'), 3500);
 }
 
-function dialog(title, message, confirmText = 'Devam et') {
+function dialog(title, message, confirmText = 'Devam et', alertOnly = false) {
   return new Promise((resolve) => {
     const root = $('#modal-root');
     const previous = document.activeElement;
     root.innerHTML = /* HTML */ `<div class="modal-backdrop">
       <section role="dialog" aria-modal="true" aria-labelledby="modal-title" class="modal">
         <h2 id="modal-title">${esc(title)}</h2>
-        <p>${esc(message)}</p>
+        <p class="modal-message">${esc(message)}</p>
         <div class="modal-actions">
-          <button class="btn btn-light" data-cancel>Vazgeç</button
-          ><button class="btn btn-primary" data-confirm>${esc(confirmText)}</button>
+          ${alertOnly ? '' : '<button class="btn btn-light" data-cancel>Vazgeç</button>'}<button class="btn btn-primary" data-confirm>${esc(confirmText)}</button>
         </div>
       </section>
     </div>`;
@@ -206,7 +205,8 @@ function dialog(title, message, confirmText = 'Devam et') {
     };
     const keys = (e) => {
       if (e.key === 'Escape') close(false);
-      if (e.key === 'Tab') {
+      if (e.key === 'Tab' && alertOnly) e.preventDefault();
+      else if (e.key === 'Tab') {
         const first = $('[data-cancel]', root),
           last = $('[data-confirm]', root);
         if (e.shiftKey && document.activeElement === first) {
@@ -218,10 +218,10 @@ function dialog(title, message, confirmText = 'Devam et') {
         }
       }
     };
-    $('[data-cancel]', root).onclick = () => close(false);
+    if (!alertOnly) $('[data-cancel]', root).onclick = () => close(false);
     $('[data-confirm]', root).onclick = () => close(true);
     document.addEventListener('keydown', keys);
-    $('[data-cancel]', root).focus();
+    $(alertOnly ? '[data-confirm]' : '[data-cancel]', root).focus();
   });
 }
 
@@ -705,9 +705,13 @@ function renderUpload() {
         >
           <div class="upload-symbol">${icon('upload')}</div>
           <h2>Faturanızı buraya bırakın</h2>
-          <p>veya bilgisayarınızdan PDF seçin</p>
-          ${button(state.uploading ? 'Yükleniyor…' : 'PDF seç', 'plus', 'choose')}
-          <small>PDF · En fazla 25 MB</small>
+          <p>veya bilgisayarınızdan PDF ya da klasör seçin</p>
+          <div class="dropzone-actions">
+            ${button(state.uploading ? 'Yükleniyor…' : 'PDF seç', 'plus', 'choose')}
+            ${button('Klasör seç', 'files', 'choose-folder', 'btn-light')}
+          </div>
+          <small>PDF · Dosya başına en fazla 25 MB</small>
+          <p class="batch-status" id="batch-status" aria-live="polite">${batchStatusText()}</p>
         </div>
         <div class="upload-hint">
           <span>${icon('lock')} Belgeleriniz dışarıya gönderilmez.</span
@@ -759,7 +763,10 @@ function renderUpload() {
   drop.addEventListener('drop', (e) => {
     e.preventDefault();
     drop.classList.remove('drag');
-    if (e.dataTransfer.files[0]) upload(e.dataTransfer.files[0]);
+    droppedFiles(e.dataTransfer).then(({ files, folder }) => {
+      if (files.length === 1 && !folder) upload(files[0]);
+      else if (files.length) uploadMany(files);
+    });
   });
   drop.addEventListener('click', (e) => {
     if (!e.target.closest('button')) $('#file-input').click();
@@ -839,6 +846,114 @@ async function upload(file) {
     $('#file-input').value = '';
   }
 }
+// Klasör / çoklu dosya yükleme: PDF'ler sırayla gönderilir, her biri ayrı belge olarak okunur.
+const MAX_BATCH_FILES = 300;
+
+function batchStatusText() {
+  const b = state.batch;
+  if (!b) return '';
+  if (b.running) return `Klasör yükleniyor: ${b.done} / ${b.total}${b.failed.length ? ` · ${b.failed.length} hata` : ''}`;
+  return '';
+}
+
+function showBatchStatus() {
+  const el = $('#batch-status');
+  if (el) el.textContent = batchStatusText();
+}
+
+function readEntries(reader) {
+  return new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+}
+
+async function entryFiles(entry) {
+  if (entry.isFile) return [await new Promise((resolve, reject) => entry.file(resolve, reject))];
+  if (!entry.isDirectory) return [];
+  const reader = entry.createReader();
+  const files = [];
+  // readEntries bir seferde en fazla ~100 kayıt döndürür; boş gelene kadar okunur.
+  for (let batch = await readEntries(reader); batch.length; batch = await readEntries(reader)) {
+    for (const child of batch) files.push(...(await entryFiles(child)));
+  }
+  return files;
+}
+
+async function droppedFiles(transfer) {
+  const entries = [...(transfer.items || [])]
+    .map((item) => item.webkitGetAsEntry?.())
+    .filter(Boolean);
+  if (!entries.length) return { files: [...transfer.files], folder: false };
+  const folder = entries.some((entry) => entry.isDirectory);
+  const files = [];
+  for (const entry of entries) files.push(...(await entryFiles(entry)));
+  return { files, folder };
+}
+
+async function uploadMany(fileList) {
+  if (state.uploading) return;
+  const pdfs = [...fileList]
+    .filter((file) => /\.pdf$/i.test(file.name))
+    .sort((a, b) => (a.webkitRelativePath || a.name).localeCompare(b.webkitRelativePath || b.name, 'tr'));
+  if (!pdfs.length) {
+    toast('Seçilen klasörde PDF bulunamadı.');
+    return;
+  }
+  if (pdfs.length > MAX_BATCH_FILES) {
+    toast(`Tek seferde en fazla ${MAX_BATCH_FILES} PDF yükleyebilirsiniz; klasörde ${pdfs.length} PDF var.`);
+    return;
+  }
+  const mode = state.splitPages ? 'pages' : 'single';
+  const note = state.splitPages
+    ? 'Toplu fatura seçili: çok sayfalı PDF’lerin her sayfası ayrı fatura olarak okunacak.'
+    : 'Her PDF bir fatura olarak okunacak (çok sayfalı PDF’ler tek fatura sayılır).';
+  if (!(await dialog(`${pdfs.length} PDF yüklenecek`, note, 'Yükle'))) return;
+  if (state.dirty && !(await canLeave())) return;
+  state.uploading = true;
+  state.batch = { running: true, done: 0, total: pdfs.length, failed: [], created: 0 };
+  showBatchStatus();
+  try {
+    for (const file of pdfs) {
+      try {
+        if (file.size > 25 * 1024 * 1024) throw new Error('25 MB sınırını aşıyor');
+        if ((await file.slice(0, 5).text()) !== '%PDF-') throw new Error('PDF değil');
+        const doc = await api(`/api/uploads?name=${encodeURIComponent(file.name)}&split=${mode}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: file,
+        });
+        state.batch.created += doc.documents ? doc.documents.length : 1;
+      } catch (e) {
+        if (!state.session) throw e; // oturum düştüyse kalanları denemeye gerek yok
+        state.batch.failed.push(`${file.name}: ${e.message}`);
+      }
+      state.batch.done += 1;
+      showBatchStatus();
+    }
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    const { created, failed, done, total } = state.batch;
+    state.uploading = false;
+    state.batch = null;
+    $('#folder-input').value = '';
+    showBatchStatus();
+    if (done === total) {
+      state.dirty = false;
+      if (location.hash !== '#invoices') history.pushState(null, '', '#invoices');
+      await navigate();
+      if (failed.length) {
+        await dialog(
+          `${created} fatura kuyruğa eklendi, ${failed.length} dosya yüklenemedi`,
+          failed.slice(0, 10).join('\n') + (failed.length > 10 ? `\n… ve ${failed.length - 10} dosya daha` : ''),
+          'Tamam',
+          true,
+        );
+      } else {
+        toast(`${created} fatura okuma kuyruğuna eklendi; sırayla okunacak.`);
+      }
+    }
+  }
+}
+
 // Arka plandaki okuma tamamlanana kadar belge durumunu izleme.
 async function pollDocument(id) {
   state.poll = setTimeout(async () => {
@@ -2589,6 +2704,7 @@ document.addEventListener('click', async (e) => {
     else location.hash = 'upload';
   }
   if (action === 'choose') $('#file-input').click();
+  if (action === 'choose-folder' && !state.uploading) $('#folder-input').click();
   if (action === 'manual-invoice') {
     if (state.dirty && !(await canLeave())) return;
     target.disabled = true;
@@ -2721,6 +2837,9 @@ document.addEventListener('click', async (e) => {
 // İlk açılış ve tarayıcı yaşam döngüsü olayları.
 $('#file-input').addEventListener('change', (e) => {
   if (e.target.files[0]) upload(e.target.files[0]);
+});
+$('#folder-input').addEventListener('change', (e) => {
+  if (e.target.files.length) uploadMany(e.target.files);
 });
 window.addEventListener('hashchange', navigate);
 window.addEventListener('beforeunload', (e) => {

@@ -811,7 +811,7 @@
 }
 
 /* ---------- Yetkiye göre gizleme (sunucu ayrıca denetler) ---------- */
-body:not(.can-enter) :is([data-action='new'], [data-action='choose'], [data-action='manual-invoice'],
+body:not(.can-enter) :is([data-action='new'], [data-action='choose'], [data-action='choose-folder'], [data-action='manual-invoice'],
     [data-action='save-draft'], [data-action='retry'], [data-action='split-invoice-pages'],
     [data-action='add-item'], [data-action='remove-item'], [data-action='new-service']),
 body:not(.can-approve) [data-action='approve'],
@@ -1307,4 +1307,23 @@ body.auth-screen #app {
 .access-page .pager {
   padding: var(--space-5) var(--space-7);
   border-top: 1px solid var(--c-line);
+}
+/* Klasör yükleme */
+.dropzone-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+.batch-status:empty {
+  display: none;
+}
+.batch-status {
+  margin: 8px 0 0;
+  font-weight: 600;
+}
+.modal-message {
+  white-space: pre-line;
+  max-height: 50vh;
+  overflow: auto;
 }
